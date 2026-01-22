@@ -7,8 +7,8 @@
 use crate::config::RouterConfig;
 use crate::core::{CircuitBreakerConfig, Worker, WorkerFactory, WorkerRegistry, WorkerType};
 use crate::protocols::spec::{
-    ChatCompletionRequest, CompletionRequest, EmbeddingRequest, GenerateRequest, RerankRequest,
-    ResponsesRequest,
+    ChatCompletionRequest, CompletionRequest, EmbeddingRequest, GenerateRequest, MessagesRequest,
+    RerankRequest, ResponsesRequest,
 };
 use crate::protocols::worker_spec::{
     ServerInfo, WorkerApiResponse, WorkerConfigRequest, WorkerErrorResponse, WorkerInfo,
@@ -630,6 +630,29 @@ impl RouterTrait for RouterManager {
                 format!("Model '{}' not found or no router available", body.model),
             )
                 .into_response()
+        }
+    }
+
+    async fn route_messages(
+        &self,
+        headers: Option<&HeaderMap>,
+        body: &MessagesRequest,
+        _model_id: Option<&str>,
+    ) -> Response {
+        let router = self.select_router_for_request(headers, body.model());
+
+        if let Some(router) = router {
+            router
+                .route_messages(headers, body, body.model())
+                .await
+        } else {
+            let msg = match body.model() {
+                Some(model) => {
+                    format!("Model '{}' not found or no router available", model)
+                }
+                None => "No router available for this request".to_string(),
+            };
+            (StatusCode::NOT_FOUND, msg).into_response()
         }
     }
 

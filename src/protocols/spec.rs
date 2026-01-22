@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 // # Protocol Specifications
@@ -354,6 +354,63 @@ pub struct ChatCompletionRequest {
     pub include_reasoning: bool,
 }
 
+/// Generic Messages API request (pass-through)
+///
+/// This is intentionally loose to allow forwarding to backends (e.g. vLLM)
+/// without schema validation or field loss.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MessagesRequest {
+    #[serde(flatten)]
+    pub payload: Map<String, Value>,
+}
+
+impl MessagesRequest {
+    pub fn model(&self) -> Option<&str> {
+        self.payload.get("model").and_then(|v| v.as_str())
+    }
+
+    pub fn stream(&self) -> bool {
+        self.payload
+            .get("stream")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn return_logprobs(&self) -> bool {
+        self.payload
+            .get("logprobs")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    pub fn batch_size(&self) -> Option<usize> {
+        self.payload
+            .get("n")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| if n > 1 { Some(n as usize) } else { None })
+    }
+
+    fn extract_text_from_value(value: &Value) -> Option<String> {
+        match value {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(items) => {
+                let mut parts = Vec::new();
+                for item in items {
+                    if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
+                        parts.push(text.to_string());
+                    }
+                }
+                if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(" "))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 impl GenerationRequest for ChatCompletionRequest {
     fn is_stream(&self) -> bool {
         self.stream
@@ -376,6 +433,52 @@ impl GenerationRequest for ChatCompletionRequest {
         }
 
         // Return empty string if no session_id - let routing policy handle this case
+        String::new()
+    }
+}
+
+impl GenerationRequest for MessagesRequest {
+    fn is_stream(&self) -> bool {
+        self.stream()
+    }
+
+    fn get_model(&self) -> Option<&str> {
+        self.model()
+    }
+
+    fn extract_text_for_routing(&self) -> String {
+        if let Some(messages) = self.payload.get("messages").and_then(|v| v.as_array()) {
+            let mut parts = Vec::new();
+            for msg in messages {
+                if let Some(content) = msg.get("content") {
+                    if let Some(text) = Self::extract_text_from_value(content) {
+                        if !text.is_empty() {
+                            parts.push(text);
+                        }
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return parts.join(" ");
+            }
+        }
+
+        if let Some(input) = self.payload.get("input") {
+            if let Some(text) = Self::extract_text_from_value(input) {
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+
+        if let Some(prompt) = self.payload.get("prompt") {
+            if let Some(text) = Self::extract_text_from_value(prompt) {
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+
         String::new()
     }
 }

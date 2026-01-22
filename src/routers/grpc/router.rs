@@ -212,6 +212,15 @@ impl RouterTrait for GrpcRouter {
         (StatusCode::NOT_IMPLEMENTED).into_response()
     }
 
+    async fn route_messages(
+        &self,
+        _headers: Option<&HeaderMap>,
+        _body: &crate::protocols::spec::MessagesRequest,
+        _model_id: Option<&str>,
+    ) -> Response {
+        (StatusCode::NOT_IMPLEMENTED).into_response()
+    }
+
     async fn route_responses(
         &self,
         _headers: Option<&HeaderMap>,

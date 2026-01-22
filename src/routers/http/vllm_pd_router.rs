@@ -7,6 +7,7 @@ use super::pd_types::PDRouterError;
 use super::vllm_service_discovery::{ServiceRegistry, ServiceType};
 use crate::core::{BasicWorker, Worker, WorkerType};
 use crate::policies::PolicyRegistry;
+use crate::protocols::spec::MessagesRequest;
 use crate::routers::{RouterTrait, WorkerManagement};
 use async_trait::async_trait;
 use axum::{
@@ -1184,6 +1185,101 @@ impl RouterTrait for VllmPDRouter {
                     )
                         .into_response()
                 }
+            }
+        }
+    }
+
+    async fn route_messages(
+        &self,
+        _headers: Option<&HeaderMap>,
+        body: &MessagesRequest,
+        _model_id: Option<&str>,
+    ) -> Response {
+        info!(
+            "vLLM route_messages called, use_discovery={}",
+            self.use_discovery
+        );
+
+        let request_json = Value::Object(body.payload.clone());
+
+        if self.use_discovery {
+            self.process_vllm_request(request_json, "/v1/messages").await
+        } else {
+            let prefill_workers = self.pd_router.worker_registry.get_prefill_workers();
+            let decode_workers = self.pd_router.worker_registry.get_decode_workers();
+
+            info!(
+                "Found {} prefill workers, {} decode workers from worker_registry",
+                prefill_workers.len(),
+                decode_workers.len()
+            );
+
+            if prefill_workers.is_empty() || decode_workers.is_empty() {
+                return (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "No workers available: {} prefill, {} decode",
+                        prefill_workers.len(),
+                        decode_workers.len()
+                    ),
+                )
+                    .into_response();
+            }
+
+            let request_text = serde_json::to_string(&request_json).ok();
+            let request_str = request_text.as_deref();
+
+            let prefill_policy = self.policy_registry.get_prefill_policy();
+            let decode_policy = self.policy_registry.get_decode_policy();
+
+            let prefill_idx = match prefill_policy.select_worker(&prefill_workers, request_str) {
+                Some(idx) => idx,
+                None => {
+                    return (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        "Prefill policy failed to select a worker".to_string(),
+                    )
+                        .into_response();
+                }
+            };
+
+            let decode_idx = match decode_policy.select_worker(&decode_workers, request_str) {
+                Some(idx) => idx,
+                None => {
+                    return (
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                        "Decode policy failed to select a worker".to_string(),
+                    )
+                        .into_response();
+                }
+            };
+
+            let prefill_worker = &prefill_workers[prefill_idx];
+            let decode_worker = &decode_workers[decode_idx];
+
+            info!(
+                "Selected prefill={} [policy:{}], decode={} [policy:{}]",
+                prefill_worker.url(),
+                prefill_policy.name(),
+                decode_worker.url(),
+                decode_policy.name()
+            );
+
+            match self
+                .process_vllm_two_stage_request(
+                    request_json,
+                    prefill_worker.clone(),
+                    decode_worker.clone(),
+                    "/v1/messages",
+                )
+                .await
+            {
+                Ok(response) => response,
+                Err(e) => (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Request processing failed: {}", e),
+                )
+                    .into_response(),
             }
         }
     }

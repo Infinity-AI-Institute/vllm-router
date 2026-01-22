@@ -9,7 +9,7 @@ use crate::{
     protocols::{
         spec::{
             ChatCompletionRequest, CompletionRequest, EmbeddingRequest, GenerateRequest,
-            RerankRequest, ResponsesRequest, V1RerankReqInput,
+            MessagesRequest, RerankRequest, ResponsesRequest, V1RerankReqInput,
         },
         worker_spec::{WorkerApiResponse, WorkerConfigRequest, WorkerErrorResponse},
     },
@@ -167,6 +167,17 @@ async fn v1_chat_completions(
     Json(body): Json<ChatCompletionRequest>,
 ) -> Response {
     state.router.route_chat(Some(&headers), &body, None).await
+}
+
+async fn v1_messages(
+    State(state): State<Arc<AppState>>,
+    headers: http::HeaderMap,
+    Json(body): Json<MessagesRequest>,
+) -> Response {
+    state
+        .router
+        .route_messages(Some(&headers), &body, None)
+        .await
 }
 
 async fn v1_completions(
@@ -462,6 +473,7 @@ pub fn build_app(
     let protected_routes = Router::new()
         .route("/generate", post(generate))
         .route("/v1/chat/completions", post(v1_chat_completions))
+        .route("/v1/messages", post(v1_messages))
         .route("/v1/completions", post(v1_completions))
         .route("/rerank", post(rerank))
         .route("/v1/rerank", post(v1_rerank))

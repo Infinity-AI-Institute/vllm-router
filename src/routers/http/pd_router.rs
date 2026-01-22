@@ -10,8 +10,8 @@ use crate::core::{
 use crate::metrics::RouterMetrics;
 use crate::policies::{LoadBalancingPolicy, PolicyRegistry};
 use crate::protocols::spec::{
-    ChatCompletionRequest, ChatMessage, CompletionRequest, GenerateRequest, RerankRequest,
-    ResponsesRequest, StringOrArray, UserMessageContent,
+    ChatCompletionRequest, ChatMessage, CompletionRequest, GenerateRequest, GenerationRequest,
+    MessagesRequest, RerankRequest, ResponsesRequest, StringOrArray, UserMessageContent,
 };
 use crate::routers::header_utils;
 use crate::routers::{RouterTrait, WorkerManagement};
@@ -2050,6 +2050,40 @@ impl RouterTrait for PDRouter {
         };
 
         // Execute with retry and bootstrap injection
+        self.execute_dual_dispatch(headers, body, context).await
+    }
+
+    async fn route_messages(
+        &self,
+        headers: Option<&HeaderMap>,
+        body: &MessagesRequest,
+        model_id: Option<&str>,
+    ) -> Response {
+        let is_stream = body.stream();
+        let return_logprob = body.return_logprobs();
+
+        let request_text = if self.policies_need_request_text() {
+            let text = body.extract_text_for_routing();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        };
+
+        let batch_size = body.batch_size();
+
+        let context = PDRequestContext {
+            route: "/v1/messages",
+            batch_size,
+            is_stream,
+            return_logprob,
+            request_text,
+            model_id,
+        };
+
         self.execute_dual_dispatch(headers, body, context).await
     }
 
